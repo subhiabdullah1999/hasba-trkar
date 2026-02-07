@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:geolocator/geolocator.dart'; // مكتبة الموقع
-import 'package:battery_plus/battery_plus.dart'; // مكتبة البطارية
+import 'package:geolocator/geolocator.dart'; 
+import 'package:battery_plus/battery_plus.dart'; 
 import 'services/car_security_service.dart';
 import 'dart:async';
 
@@ -12,6 +12,7 @@ void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   await Firebase.initializeApp();
   
+  // إعداد رابط قاعدة البيانات
   FirebaseDatabase.instance.databaseURL = "https://car-location-67e15-default-rtdb.firebaseio.com/";
 
   await requestPermissions(); 
@@ -22,6 +23,7 @@ void main() async {
   ));
 }
 
+// طلب صلاحيات الموقع والحساسات وتجاهل تحسين البطارية لضمان العمل في الخلفية
 Future<void> requestPermissions() async {
   await [
     Permission.location,
@@ -31,8 +33,7 @@ Future<void> requestPermissions() async {
   ].request();
 }
 
-// --- شاشة السبلاش ---
-// استبدل كلاس SplashScreen في ملف main.dart بهذا الكود
+// --- شاشة السبلاش المطورة بأنيميشن ---
 class SplashScreen extends StatefulWidget {
   const SplashScreen({super.key});
   @override
@@ -46,20 +47,24 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   @override
   void initState() {
     super.initState();
-    // أنيميشن الظهور بعد 500 ملي ثانية
+    // أنيميشن الظهور المنبثق
     Future.delayed(const Duration(milliseconds: 500), () {
-      setState(() {
-        _opacity = 1.0;
-        _scale = 1.0;
-      });
+      if (mounted) {
+        setState(() {
+          _opacity = 1.0;
+          _scale = 1.0;
+        });
+      }
     });
 
-    // الانتقال لشاشة الاختيار بعد 3.5 ثانية
+    // الانتقال بعد 3.5 ثانية
     Timer(const Duration(milliseconds: 3500), () {
-      Navigator.pushReplacement(
-        context,
-        MaterialPageRoute(builder: (context) => const AppTypeSelector()),
-      );
+      if (mounted) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (context) => const AppTypeSelector()),
+        );
+      }
     });
   }
 
@@ -69,7 +74,6 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
       backgroundColor: const Color(0xFF1A1A1A),
       body: Stack(
         children: [
-          // الخلفية الكاملة أو اللوجو بحجم الشاشة
           Center(
             child: AnimatedScale(
               scale: _scale,
@@ -80,14 +84,12 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
                 duration: const Duration(milliseconds: 1000),
                 child: Image.asset(
                   'assets/images/logohasba.png',
-                  width: MediaQuery.of(context).size.width ,
-                  height: MediaQuery.of(context).size.height, 
+                  width: MediaQuery.of(context).size.width * 0.9,
                   fit: BoxFit.contain,
                 ),
               ),
             ),
           ),
-          // مؤشر التحميل في الأسفل
           const Align(
             alignment: Alignment(0, 0.8),
             child: CircularProgressIndicator(color: Colors.blue),
@@ -146,7 +148,7 @@ class AppTypeSelector extends StatelessWidget {
   }
 }
 
-// --- شاشة جهاز السيارة (تحديث شامل) ---
+// --- شاشة جهاز السيارة (تحديث شامل للعمل في الخلفية) ---
 class CarAppDevice extends StatefulWidget {
   const CarAppDevice({super.key});
 
@@ -155,113 +157,91 @@ class CarAppDevice extends StatefulWidget {
 }
 
 class _CarAppDeviceState extends State<CarAppDevice> {
-  final service = CarSecurityService();
+  // استدعاء خدمة الحماية (Singleton) لضمان بقائها في الذاكرة
+  final CarSecurityService _service = CarSecurityService();
   final DatabaseReference _dbRef = FirebaseDatabase.instance.ref();
-  final Battery _battery = Battery();
-  bool _isSystemActive = false;
-  StreamSubscription? _commandSubscription;
+  
+  // مستمع ثابت (Static) لضمان عدم توقفه عند الرجوع من الشاشة
+  static StreamSubscription? _backgroundCommandSub;
 
   @override
   void initState() {
     super.initState();
-    _listenToAdminCommands(); // بدء مراقبة الأوامر فور الدخول
+    _initBackgroundListener();
   }
 
-  @override
-  void dispose() {
-    _commandSubscription?.cancel(); // إغلاق المراقبة عند الخروج
-    super.dispose();
-  }
+  // تهيئة المستمع للأوامر ليعمل بشكل مستقل عن الواجهة
+  void _initBackgroundListener() {
+    if (_backgroundCommandSub != null) return; // منع التكرار
 
-  // دالة الاستماع لأوامر الأدمن (1، 2، 3)
-  void _listenToAdminCommands() {
-    _commandSubscription = _dbRef.child('commands').onValue.listen((event) async {
+    _backgroundCommandSub = _dbRef.child('commands').onValue.listen((event) async {
       if (event.snapshot.value != null) {
         final data = Map<dynamic, dynamic>.from(event.snapshot.value as Map);
         final int cmdId = data['id'] ?? 0;
 
-        switch (cmdId) {
-          case 1: // طلب الموقع
-            await _sendLocation();
-            break;
-          case 2: // طلب البطارية
-            await _sendBattery();
-            break;
-          case 3: // رد عام أو أمر إضافي
-            _respondStatus("تم استقبال الأمر 3: الجهاز في حالة تأهب");
-            break;
+        // تنفيذ الأوامر عبر الخدمة المستمرة
+        if (cmdId == 1) await _service.sendLocationReport();
+        if (cmdId == 2) await _service.sendBatteryReport();
+        if (cmdId == 3) {
+           _dbRef.child('car_responses').set({
+            'type': 'status',
+            'message': 'تم استقبال الأمر 3: الجهاز يعمل بنجاح في الخلفية',
+            'timestamp': ServerValue.timestamp,
+          });
         }
       }
-    });
-  }
-
-  // تنفيذ إرسال الموقع
-  Future<void> _sendLocation() async {
-    try {
-      Position position = await Geolocator.getCurrentPosition(desiredAccuracy: LocationAccuracy.high);
-      await _dbRef.child('car_responses').set({
-        'type': 'location',
-        'message': '📍 موقع السيارة محدث الآن',
-        'lat': position.latitude,
-        'lng': position.longitude,
-        'timestamp': ServerValue.timestamp,
-      });
-    } catch (e) {
-      _respondStatus("خطأ في تحديد الموقع: $e");
-    }
-  }
-
-  // تنفيذ إرسال البطارية
-  Future<void> _sendBattery() async {
-    int level = await _battery.batteryLevel;
-    await _dbRef.child('car_responses').set({
-      'type': 'battery',
-      'message': '🔋 مستوى بطارية الجهاز: $level%',
-      'level': level,
-      'timestamp': ServerValue.timestamp,
-    });
-  }
-
-  void _respondStatus(String msg) {
-    _dbRef.child('car_responses').set({
-      'type': 'status',
-      'message': msg,
-      'timestamp': ServerValue.timestamp,
     });
   }
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text("جهاز تتبع السيارة"), backgroundColor: Colors.white),
+      appBar: AppBar(
+        title: const Text("جهاز تتبع السيارة"), 
+        backgroundColor: Colors.white,
+        elevation: 0,
+        iconTheme: const IconThemeData(color: Colors.black),
+      ),
       body: Center(
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             Icon(
-              _isSystemActive ? Icons.security : Icons.security_outlined,
-              size: 100,
-              color: _isSystemActive ? Colors.green : Colors.red,
+              _service.isSystemActive ? Icons.security : Icons.security_outlined,
+              size: 120,
+              color: _service.isSystemActive ? Colors.green : Colors.red,
             ),
             const SizedBox(height: 20),
             Text(
-              _isSystemActive ? "نظام الحماية: نشط" : "نظام الحماية: متوقف",
-              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+              _service.isSystemActive ? "نظام الحماية: نشط" : "نظام الحماية: متوقف",
+              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
             ),
-            const SizedBox(height: 30),
+            const SizedBox(height: 10),
+            const Text(
+              "النظام سيستمر في العمل حتى عند الخروج من التطبيق",
+              textAlign: TextAlign.center,
+              style: TextStyle(color: Colors.grey, fontSize: 12),
+            ),
+            const SizedBox(height: 40),
             ElevatedButton(
               style: ElevatedButton.styleFrom(
-                backgroundColor: _isSystemActive ? Colors.red : Colors.green,
-                padding: const EdgeInsets.symmetric(horizontal: 40, vertical: 15),
+                backgroundColor: _service.isSystemActive ? Colors.red : Colors.green,
+                padding: const EdgeInsets.symmetric(horizontal: 50, vertical: 15),
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(30)),
               ),
               onPressed: () {
-                setState(() => _isSystemActive = !_isSystemActive);
-                if (_isSystemActive) {
-                  service.initSecuritySystem();
-                  _respondStatus("نظام الحماية تفعّل يدوياً من داخل السيارة");
-                }
+                setState(() {
+                  if (_service.isSystemActive) {
+                    _service.stopSecuritySystem();
+                  } else {
+                    _service.initSecuritySystem();
+                  }
+                });
               },
-              child: Text(_isSystemActive ? "إيقاف النظام" : "تفعيل النظام الآن"),
+              child: Text(
+                _service.isSystemActive ? "إيقاف نظام الحماية" : "تفعيل نظام الحماية",
+                style: const TextStyle(fontSize: 16, color: Colors.white),
+              ),
             ),
           ],
         ),
